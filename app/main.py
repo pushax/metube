@@ -24,6 +24,7 @@ import format_catalog
 from ytdl import DownloadQueueNotifier, DownloadQueue, Download
 from download_options import DownloadOptions
 from subscriptions import SubscriptionManager, SubscriptionNotifier, SubscriptionInfo, browse_playlist, coerce_optional_bool
+import webhooks
 from yt_dlp.version import __version__ as yt_dlp_version
 
 log = logging.getLogger('main')
@@ -111,6 +112,8 @@ class Config:
         'LOGLEVEL': 'INFO',
         'ENABLE_ACCESSLOG': 'false',
         'YTDL_NIGHTLY_UPDATE_TIME': '',
+        'WEBHOOK_URL': '',
+        'WEBHOOK_EVENTS': 'all',
     }
 
     _BOOLEAN = ('DOWNLOAD_DIRS_INDEXABLE', 'CUSTOM_DIRS', 'CREATE_CUSTOM_DIRS', 'HTTPS', 'ENABLE_ACCESSLOG', 'ALLOW_YTDL_OPTIONS_OVERRIDES', 'ALLOW_PRIVATE_ADDRESSES')
@@ -245,6 +248,7 @@ class Config:
         self._validate_int('SUBSCRIPTION_DEFAULT_CHECK_INTERVAL', minimum=1)
         self._validate_int('SUBSCRIPTION_SCAN_PLAYLIST_END', minimum=1)
         self._validate_int('SUBSCRIPTION_MAX_SEEN_IDS', minimum=1)
+        self._validate_webhooks()
 
         self._runtime_overrides = {}
 
@@ -254,6 +258,20 @@ class Config:
         success,_ = self.load_ytdl_option_presets()
         if not success:
             sys.exit(1)
+
+    def _validate_webhooks(self):
+        """WEBHOOK_URL / WEBHOOK_EVENTS (fork addition). Stores the parsed
+        event set in WEBHOOK_EVENTS."""
+        self.WEBHOOK_URL = self.WEBHOOK_URL.strip()
+        if self.WEBHOOK_URL and urlparse(self.WEBHOOK_URL).scheme not in ('http', 'https'):
+            log.error('Environment variable "WEBHOOK_URL" must be an http:// or https:// URL')
+            sys.exit(1)
+        events, unknown = webhooks.parse_events(self.WEBHOOK_EVENTS)
+        if unknown:
+            log.error('Environment variable "WEBHOOK_EVENTS" has unknown events %s; known: all, %s',
+                      ', '.join(unknown), ', '.join(webhooks.EVENTS))
+            sys.exit(1)
+        self.WEBHOOK_EVENTS = events
 
     def _validate_int(self, key, *, minimum=None, maximum=None):
         """Check an integer setting and store it as an int, so nothing
@@ -772,6 +790,18 @@ def _migrate_legacy_request(post: dict) -> dict:
 
     return post
 
+webhook_sender = webhooks.WebhookSender(config.WEBHOOK_URL, config.WEBHOOK_EVENTS)
+if webhook_sender.enabled:
+    log.info('Webhooks enabled for events: %s', ', '.join(sorted(config.WEBHOOK_EVENTS)))
+
+
+async def _close_webhooks(app):
+    await webhook_sender.close()
+
+
+app.on_cleanup.append(_close_webhooks)
+
+
 class Notifier(DownloadQueueNotifier):
     async def added(self, dl):
         log.info(f"Notifier: Download added - {dl.title}")
@@ -784,6 +814,9 @@ class Notifier(DownloadQueueNotifier):
     async def completed(self, dl):
         log.info(f"Notifier: Download completed - {dl.title}")
         await sio.emit('completed', serializer.encode(dl))
+        event = webhooks.download_event(dl)
+        if event:
+            webhook_sender.send(event, webhooks.download_payload(dl))
 
     async def canceled(self, id):
         log.info(f"Notifier: Download canceled - {id}")
@@ -823,6 +856,13 @@ class MetubeSubscriptionNotifier(SubscriptionNotifier):
 
     async def subscriptions_all(self, subs: list[SubscriptionInfo]):
         await sio.emit('subscriptions_all', serializer.encode([s.to_public_dict() for s in subs]))
+
+    async def subscription_new_videos(self, sub: SubscriptionInfo, entries: list[dict]):
+        for entry in entries:
+            webhook_sender.send(
+                webhooks.EVENT_SUBSCRIPTION_NEW_VIDEO,
+                webhooks.subscription_video_payload(sub, entry),
+            )
 
 
 submgr = SubscriptionManager(config, dqueue, MetubeSubscriptionNotifier())

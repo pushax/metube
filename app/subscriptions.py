@@ -609,6 +609,10 @@ class SubscriptionNotifier:
     async def subscriptions_all(self, subs: list[SubscriptionInfo]) -> None:
         raise NotImplementedError
 
+    async def subscription_new_videos(self, sub: SubscriptionInfo, entries: list[dict]) -> None:
+        """New (never seen before) videos a check just queued. Fork addition."""
+        return None
+
 
 class SubscriptionManager:
     def __init__(self, config, download_queue, notifier: SubscriptionNotifier):
@@ -743,6 +747,31 @@ class SubscriptionManager:
                 continue
             queued_ids.append(eid)
         return queued_ids, queue_errors
+
+    async def _notify_new_videos(
+        self,
+        sub: SubscriptionInfo,
+        entries: list[dict],
+        queued_ids: list[str],
+        seen: set[str],
+    ) -> None:
+        """Tell the notifier about videos queued for the first time.
+
+        Seen entries re-queued because they are live now are left out, so a
+        video is announced once. Never raises: a notification problem must not
+        fail the check.
+        """
+        queued = set(queued_ids)
+        fresh = [ent for ent in entries if _entry_id(ent) in queued and _entry_id(ent) not in seen]
+        if not fresh:
+            return
+        handler = getattr(self.notifier, "subscription_new_videos", None)
+        if handler is None:
+            return
+        try:
+            await handler(sub, fresh)
+        except Exception:
+            log.exception("New-video notification failed for subscription %s", sub.name)
 
     def list_all(self) -> list[SubscriptionInfo]:
         return list(self._subs.values())
@@ -1202,6 +1231,7 @@ class SubscriptionManager:
             queue_entries = kept_entries
 
         queued_ids, queue_errors = await self._queue_subscription_entries(queue_entries, options)
+        await self._notify_new_videos(sub, queue_entries, queued_ids, seen)
         log.info(
             "Subscription check finished for %s: %d new, %d filtered, %d subscriber_skipped, %d queued, %d failed",
             sub.name,

@@ -2103,3 +2103,110 @@ class SubscriptionOverridesGateTests(unittest.TestCase):
         self.assertEqual(
             self._scan_opts(True), {"writesubtitles": True, "ratelimit": 1234}
         )
+
+
+class _RecordingNotifier(_Notifier):
+    def __init__(self, fail: bool = False):
+        self.new_videos = []
+        self.fail = fail
+
+    async def subscription_new_videos(self, sub, entries):
+        if self.fail:
+            raise RuntimeError("webhook exploded")
+        self.new_videos.append((sub.name, [e["id"] for e in entries]))
+
+
+class SubscriptionNewVideoNotificationTests(unittest.IsolatedAsyncioTestCase):
+    """Fork addition: the notifier hears about videos queued for the first time."""
+
+    async def _run(self, notifier, *, title_regex=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            queue = _Queue()
+            mgr = SubscriptionManager(_Config(tmp), queue, notifier)
+            with patch(
+                "subscriptions.extract_flat_playlist",
+                side_effect=[
+                    (
+                        {"_type": "channel", "title": "Channel"},
+                        [{"id": "v1", "title": "Stream", "webpage_url": "https://example.com/v1"}],
+                    ),
+                    (
+                        {"_type": "channel", "title": "Channel"},
+                        [
+                            {"id": "v3", "title": "Skip me", "webpage_url": "https://example.com/v3"},
+                            {"id": "v2", "title": "Keep me", "webpage_url": "https://example.com/v2"},
+                            # Seen before and live now: re-queued, but not new.
+                            {"id": "v1", "title": "Stream", "webpage_url": "https://example.com/v1",
+                             "live_status": "is_live"},
+                        ],
+                    ),
+                ],
+            ):
+                result = await mgr.add_subscription(
+                    "https://example.com/channel",
+                    check_interval_minutes=60,
+                    download_type="video",
+                    codec="auto",
+                    format="any",
+                    quality="best",
+                    folder="",
+                    custom_name_prefix="",
+                    auto_start=True,
+                    playlist_item_limit=0,
+                    split_by_chapters=False,
+                    chapter_template="",
+                    subtitle_language="en",
+                    subtitle_mode="prefer_manual",
+                    title_regex=title_regex,
+                )
+                await mgr.check_now([result["subscription"]["id"]])
+            return mgr, queue
+
+    async def test_only_fresh_queued_videos_are_announced(self):
+        notifier = _RecordingNotifier()
+        _, queue = await self._run(notifier, title_regex="Keep|Stream")
+        queued = [entry["id"] for entry, _, _ in queue.entries]
+        self.assertEqual(queued, ["v2", "v1"])
+        self.assertEqual(len(notifier.new_videos), 1)
+        self.assertEqual(notifier.new_videos[0][1], ["v2"])
+
+    async def test_initial_add_announces_nothing(self):
+        notifier = _RecordingNotifier()
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = SubscriptionManager(_Config(tmp), _Queue(), notifier)
+            with patch(
+                "subscriptions.extract_flat_playlist",
+                return_value=(
+                    {"_type": "channel", "title": "Channel"},
+                    [{"id": "v1", "title": "One", "webpage_url": "https://example.com/v1"}],
+                ),
+            ):
+                await mgr.add_subscription(
+                    "https://example.com/channel",
+                    check_interval_minutes=60,
+                    download_type="video",
+                    codec="auto",
+                    format="any",
+                    quality="best",
+                    folder="",
+                    custom_name_prefix="",
+                    auto_start=True,
+                    playlist_item_limit=0,
+                    split_by_chapters=False,
+                    chapter_template="",
+                    subtitle_language="en",
+                    subtitle_mode="prefer_manual",
+                )
+        self.assertEqual(notifier.new_videos, [])
+
+    async def test_failing_notifier_does_not_fail_the_check(self):
+        notifier = _RecordingNotifier(fail=True)
+        mgr, queue = await self._run(notifier)
+        sub = mgr.list_all()[0]
+        self.assertIsNone(sub.error)
+        self.assertIn("v2", sub.seen_ids)
+        self.assertIn("v3", sub.seen_ids)
+
+    async def test_notifier_without_hook_is_fine(self):
+        mgr, _ = await self._run(_Notifier())
+        self.assertIsNone(mgr.list_all()[0].error)

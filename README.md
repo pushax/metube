@@ -1,4 +1,34 @@
-# MeTube
+# MeTube (fork with webhooks)
+
+> **This is a fork of [alexta69/metube](https://github.com/alexta69/metube) that adds outgoing webhooks.** Everything else is upstream MeTube.
+>
+> **What this fork changes**
+>
+> * **New:** MeTube can POST a JSON event to a URL of your choice — Home Assistant, n8n, ntfy, your own service — when:
+>   * a [subscription](https://github.com/alexta69/metube/wiki/Subscriptions) finds a **new video** (`subscription.new_video`), the moment it is queued, before the download starts;
+>   * a download **finishes** (`download.completed`) or **fails** (`download.failed`) — upstream's `Exec` recipe only covers success.
+> * **New settings:** `WEBHOOK_URL` and `WEBHOOK_EVENTS` (see [Webhooks](#webhooks-fork-addition) below). With `WEBHOOK_URL` unset, the fork behaves exactly like upstream.
+> * **Code:** `app/webhooks.py` (new), a `subscription_new_videos` hook in `app/subscriptions.py`, wiring in `app/main.py`, tests in `app/tests/test_webhooks.py`, `test_subscriptions.py`, `test_config.py`.
+>
+> Webhooks are sent in the background with a 10-second timeout; a failing endpoint is logged and never delays or fails a download or a subscription check. Every event has the same envelope:
+>
+> ```json
+> {
+>   "event": "subscription.new_video",
+>   "timestamp": "2026-12-14T10:00:00Z",
+>   "data": {
+>     "subscription": {"id": "…", "name": "Some Channel", "url": "https://www.youtube.com/@somechannel"},
+>     "video": {"id": "dQw4w9WgXcQ", "title": "…", "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+>               "channel": "…", "duration": 213, "live_status": null}
+>   }
+> }
+> ```
+>
+> `download.*` events carry `id`, `title`, `url`, `status`, `msg`, `error`, `filename`, `folder`, `download_type` and `size` in `data`.
+>
+> There is no prebuilt image for this fork; build it from the repository root with `docker build -t metube-webhooks .` and use `metube-webhooks` in place of `ghcr.io/alexta69/metube`.
+>
+> Keywords for anyone searching: MeTube webhook, MeTube notifications, new video notification, subscription notification, Home Assistant, n8n, ntfy.
 
 ![Build Status](https://github.com/alexta69/metube/actions/workflows/main.yml/badge.svg)
 ![Docker Pulls](https://img.shields.io/docker/pulls/alexta69/metube.svg)
@@ -61,6 +91,13 @@ MeTube is configured with environment variables: `-e NAME=value` on the `docker 
 | `SUBSCRIPTION_DEFAULT_CHECK_INTERVAL` | `60` | Default minutes between checks of a [subscription](https://github.com/alexta69/metube/wiki/Subscriptions). |
 | `SUBSCRIPTION_SCAN_PLAYLIST_END` | `50` | Newest entries fetched each time a subscription is checked. |
 | `SUBSCRIPTION_MAX_SEEN_IDS` | `50000` | Video IDs remembered per subscription, to bound the state file's size. |
+
+### Webhooks (fork addition)
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `WEBHOOK_URL` | | URL that receives a JSON POST for each event. Unset = webhooks off. |
+| `WEBHOOK_EVENTS` | `all` | `all`, or a comma-separated list of `subscription.new_video`, `download.completed`, `download.failed`. |
 
 ### Directories
 

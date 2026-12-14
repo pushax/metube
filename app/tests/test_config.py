@@ -388,5 +388,35 @@ class ConfigTests(unittest.TestCase):
             os.unlink(path)
 
 
+class WebhookConfigTests(unittest.TestCase):
+    """Fork addition: WEBHOOK_URL / WEBHOOK_EVENTS."""
+
+    def test_defaults_disable_webhooks_and_select_all_events(self):
+        import webhooks
+        with patch.dict(os.environ, _base_env(), clear=False):
+            c = Config()
+        self.assertEqual(c.WEBHOOK_URL, "")
+        self.assertEqual(c.WEBHOOK_EVENTS, set(webhooks.EVENTS))
+
+    def test_event_list_is_parsed(self):
+        with patch.dict(
+            os.environ,
+            _base_env(WEBHOOK_URL="http://ha.local:8123/api/webhook/x", WEBHOOK_EVENTS="subscription.new_video"),
+            clear=False,
+        ):
+            c = Config()
+        self.assertEqual(c.WEBHOOK_EVENTS, {"subscription.new_video"})
+
+    def test_unknown_event_exits(self):
+        with patch.dict(os.environ, _base_env(WEBHOOK_EVENTS="download.started"), clear=False):
+            with self.assertRaises(SystemExit):
+                Config()
+
+    def test_non_http_url_exits(self):
+        with patch.dict(os.environ, _base_env(WEBHOOK_URL="ftp://example.com"), clear=False):
+            with self.assertRaises(SystemExit):
+                Config()
+
+
 if __name__ == "__main__":
     unittest.main()
